@@ -193,8 +193,8 @@ def test_generate_reads_only_bounded_projected_accepted_parts(completed, monkeyp
     assert selected["summary"]["bicleaner_score"]["p10"] == pytest.approx(0.64)
     assert sum(selected["histograms"]["bicleaner_score"]) == 3
     quota = [b for b in stats["length_bins"] if b["corpus"] == "selected"]
-    assert [b["target_count"] for b in quota] == [6000, 45000, 120000, 99000, 30000]
-    assert quota[0]["difference"] == 1 - 6000
+    assert [b["target_count"] for b in quota] == [6040, 45300, 120800, 99660, 30200]
+    assert quota[0]["difference"] == 1 - 6040
     assert stats["io"]["score"]["physical_rows"] == 6
     assert "16,668,661" in stats["omissions"]["full_scoring"]
     assert manifest["complete"] is True

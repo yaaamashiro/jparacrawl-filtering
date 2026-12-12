@@ -1,12 +1,12 @@
 seed: 42
-target_size: 300000
+target_size: 302000
 batch_size: 10000
 paths:
   input: /content/drive/MyDrive/jparacrawl/v3/en-ja/en-ja.bicleaner05.txt
-  work_dir: /content/drive/MyDrive/jparacrawl-filtering
+  work_dir: /content/drive/MyDrive/jparacrawl-filtering-302k
   # Disposable SQLite sorting state may be kept on Colab's local disk for speed.
   # Persistent Parquet checkpoints and exports ALWAYS live under work_dir.
-  scratch_dir: /content/jparacrawl-filtering-scratch
+  scratch_dir: /content/jparacrawl-filtering-302k-scratch
 input:
   # Zero-based, no header: domain_en, domain_ja, original_score, en, ja.
   columns: {ja: 4, en: 3}
@@ -16,7 +16,7 @@ input:
   quoting: false
   sha256: null  # Optional known input checksum, verified before processing.
 language_id:
-  model_path: /content/drive/MyDrive/jparacrawl-filtering/models/lid.176.ftz
+  model_path: /content/drive/MyDrive/jparacrawl-filtering-302k/models/lid.176.ftz
   min_confidence: 0.8
 length:
   min_ja_chars: 4

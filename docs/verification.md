@@ -1,5 +1,10 @@
 # Local verification
 
+## Three-way split
+
+Two independent exports of 302,000 synthetic pairs with seed 42 produced identical JSONL hashes. Each run yielded 298,000 Train, 2,000 Dev and 2,000 Test pairs. For this fixture, Dev and Test each contained 40 / 300 / 800 / 660 / 200 pairs. Migration tests use smaller synthetic pipeline checkpoints. The results below describe earlier versions.
+
+
 ## Text corpus export
 
 Verification used synthetic data on a Windows CPU environment. The exporter checks `training_text` and the source fields against the production configuration and selected Parquet when it runs.

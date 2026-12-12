@@ -72,7 +72,7 @@ def test_config_paths_and_sizes_are_separate(layout):
         production["target_size"],
         production["bicleaner"]["candidate_size"],
         production["bicleaner"]["shard_size"],
-    ) == (300000, 1000000, 100000)
+    ) == (302000, 1000000, 100000)
     assert production["bicleaner"]["device"] == "cuda"
     assert layout["production"]["config"].read_bytes() == before
 
@@ -426,3 +426,17 @@ def test_notebook_stale_mode_stops_before_launch(layout):
     with pytest.raises(ValueError):
         namespace["run_stage"]("score", "--resume")
     assert not launched
+
+
+def test_new_production_isolates_frozen_workspace(layout):
+    work = layout["production"]["work_dir"]
+    legacy = work.parent / "jparacrawl-filtering"
+    legacy.mkdir(parents=True)
+    marker = legacy / "config.yaml"
+    marker.write_bytes(b"target_size: 300000")
+    c = make_config("production", layout)
+    assert work.name == "jparacrawl-filtering-302k"
+    assert marker.read_bytes() == b"target_size: 300000"
+    c["target_size"] = 300000
+    with pytest.raises(ValueError, match="Frozen"):
+        ops.validate_run("production", layout["production"]["config"], c, layout)

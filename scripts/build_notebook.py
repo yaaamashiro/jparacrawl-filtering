@@ -28,6 +28,8 @@ Select sentence pairs suitable for speech from JParaCrawl v3 and save the Parque
 | Inspect selection results | **9** for audit samples, **10** for lightweight statistics |
 | **Export selected Parquet to JSONL** | **0–4 → 11**. Works on a CPU runtime |
 
+**Already trained on the original 300,000 pairs?** Use the separate [CPU migration notebook](https://github.com/Yaaamashiro/jparacrawl-filtering/blob/main/notebooks/migrate_add_test.ipynb) to preserve those splits.
+
 Before your first run, place the extracted `en-ja.bicleaner05.txt` in `MyDrive/jparacrawl/v3/en-ja/` on Google Drive. Production Bicleaner scoring targets an NVIDIA L4. You can complete step 5 on a CPU runtime before switching to a GPU.
 
 [Repository and input data instructions](https://github.com/Yaaamashiro/jparacrawl-filtering#using-google-colab)
@@ -115,7 +117,7 @@ print('Pipeline worker:', runtime['version'], PIPELINE_PYTHON)
 """)
 md("""## 4. Check the configuration and output directory
 
-Check the displayed run mode, configuration file, input, and work directory. Production runs reuse the existing YAML on Drive. A new production configuration uses `device: cuda` and requires a GPU for scoring.
+Check the displayed run mode, configuration file, input, and work directory. New production runs use a dedicated MyDrive/jparacrawl-filtering-302k directory and reuse its YAML on reconnect. A new production configuration uses `device: cuda` and requires a GPU for scoring.
 """)
 code("""
 CONFIG = LAYOUT[ops.validate_mode(RUN_MODE)]['config']
@@ -187,7 +189,7 @@ Remove pairs with duplicate text on either side and select pairs by length bin. 
 """)
 code("""
 run_stage('select', '--resume')
-# target_size is saved in the Drive config; changing it preserves inference shards.
+# Keep the original 300k workspace unchanged.
 """)
 md("""## 9. Sample pairs for manual review
 
@@ -219,7 +221,7 @@ for name in ['stage_retention.png', 'selected_ja_length.png', 'selected_en_words
 """)
 md("""## 11. Export training JSONL
 
-Split the 300,000 selected production pairs into **298,000 train pairs and 2,000 dev pairs** using seed 42. Each pair retains its original `pair_id`. To export an existing selected Parquet, load the production configuration with steps 0–4 and run this step directly.
+Split the 302,000 selected production pairs into **298,000 train, 2,000 dev and 2,000 test pairs** using seed 42. Dev and Test use the observed Japanese length bins. Each pair retains its original `pair_id`. To export an existing selected Parquet, load the production configuration with steps 0–4 and run this step directly.
 
 This step saves `outputs/text-corpus/manifest.jsonl` and `outputs/text-corpus/summary.json` to Drive.
 """)
@@ -229,10 +231,10 @@ if RUN_MODE == 'production':
     ops.validate_run(RUN_MODE, CONFIG, config, LAYOUT)
     ops.stream_command([
         PIPELINE_PYTHON, str(REPO_DIR / 'scripts/export_text_corpus.py'),
-        '--config', str(CONFIG), '--seed', '42',
+        '--config', str(CONFIG), '--seed', '42', '--dev-size', '2000', '--test-size', '2000',
     ], env=WORKER_ENV)
 else:
-    print('Step 11 expects 300,000 selected pairs from a production run.')
+    print('Step 11 expects 302,000 selected pairs from a production run.')
 """)
 md("""## Resume and save
 
@@ -241,18 +243,137 @@ After a disconnect, run steps 0–4 with the same Drive and configuration, then 
 Keep outputs on Drive. Use **Edit → Clear all outputs** before sharing the notebook.
 """)
 
-for i, cell in enumerate(cells):
-    cell["id"] = f"cell-{i:02d}"
 
-nb = nbf.v4.new_notebook(
-    cells=cells,
-    metadata={
-        "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-        "language_info": {"name": "python", "version": "3.11"},
-        "colab": {"provenance": []},
-    },
+def save(name):
+    for i, cell in enumerate(cells):
+        cell["id"] = f"cell-{i:02d}"
+
+    nb = nbf.v4.new_notebook(
+        cells=cells,
+        metadata={
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {"name": "python", "version": "3.11"},
+            "colab": {"provenance": []},
+        },
+    )
+    dest = ROOT / "notebooks" / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    nbf.write(nb, dest)
+    print(dest)
+    cells.clear()
+
+
+save("jparacrawl_filtering_colab.ipynb")
+md("""# Add an independent Test split to the frozen 300k corpus
+
+Choose a **CPU** runtime and **Runtime → Run all**. Approve the Drive mount. This one-time migration checks the original Train/Dev export against the saved T2TT input hash. It appends 2,000 Test pairs under `outputs/text-corpus-v2/`. An existing destination stops the run.
+
+Keep the original checkpoints, selected Parquet, text corpus and config together. No model, GPU, source TSV or filtering run is needed. Allow time to read about 4.16 GB of scoring shards plus dedup and selected data.
+""")
+md("## 1. Mount Drive and check the destination")
+code("""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from google.colab import drive
+
+drive.mount('/content/drive')
+WORK = Path('/content/drive/MyDrive/jparacrawl-filtering')
+OUT = WORK / 'outputs/text-corpus-v2'
+SEED = 42
+print('Frozen input:', WORK, '\\nNew output:', OUT)
+if OUT.exists():
+    raise FileExistsError(f'Keeping {OUT}. For a completed run, skip to the comparison cells.')
+if not (WORK / 'outputs/text-corpus/summary.json').is_file():
+    raise FileNotFoundError('Mount the Drive containing the frozen 300k corpus.')
+""")
+md("""## 2. Prepare the CPU worker
+
+Use an isolated Python 3.11 worker. The notebook reads the migration script from the repository and prints the exact commit to keep with your results.
+""")
+code("""
+import tempfile
+REPO = Path(tempfile.mkdtemp(prefix='jparacrawl-migration-'))
+URL = 'https://github.com/Yaaamashiro/jparacrawl-filtering.git'
+subprocess.run(['git', 'clone', URL, str(REPO)], check=True)
+# Allow Run all from the review branch before it lands on main.
+if not (REPO / 'scripts/migrate_add_test.py').exists():
+    subprocess.run(['git', '-C', str(REPO), 'checkout', 'origin/feat/independent-test-split'], check=True)
+print('Commit:', subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], text=True).strip())
+sys.path.insert(0, str(REPO / 'scripts'))
+import colab_ops as ops
+env = os.environ.copy()
+for key in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
+    env.pop(key, None)
+ops.stream_command([sys.executable, REPO / 'scripts/bootstrap_colab.py', '--extras', 'lid'], env=env)
+worker = json.loads((REPO / '.work/colab_environment.json').read_text())['python']
+""")
+md("""## 3. Verify the source and append Test
+
+For each Dev pair, prefer the closest available Bicleaner score in its Japanese length bin. Match lengths within that score group. The short bin needs 232 rows from stored scoring results. There is no fixed score floor. No translation model evaluation enters the selection.
+
+A failed hash, duplicate in the original corpus, or unfilled quota stops publication. A valid export needs a completed `summary.json`. Keep interrupted directories for inspection and move them aside before a fresh run.
+""")
+code("""
+ops.stream_command([worker, '-u', REPO / 'scripts/migrate_add_test.py',
+                    '--work-dir', WORK, '--seed', str(SEED)], env=env)
+""")
+md("""## 4. Compare Dev and Test
+
+Counts should match exactly. Check the Test minus Dev differences, especially in the short bin. The length ratio is Japanese characters divided by English characters. All measurements precede speech generation.
+""")
+code("""
+summary = json.loads((OUT / 'summary.json').read_text(encoding='utf-8'))
+if not summary['complete'] or [summary[s + '_pairs'] for s in ('train','dev','test')] != [298000,2000,2000]:
+    raise ValueError('Missing completion marker or unexpected split sizes')
+print('Train / Dev / Test:', *(summary[s + '_pairs'] for s in ('train','dev','test')))
+print('Manifest SHA256:', summary['output_sha256'])
+print('Test SHA256:', summary['test_sha256'])
+dev, test = (summary['distributions'][s] for s in ('dev', 'test'))
+labels = list(dev['by_bin'])
+metrics = {'ja_char_count':'JA chars', 'en_word_count':'EN words',
+           'bicleaner_score':'Bicleaner', 'length_ratio':'JA/EN'}
+print('\\nMean differences (Test minus Dev)')
+print(f"{'JA bin':<10}{'Dev':>6}{'Test':>6}", *(f'{title:>11}' for title in metrics.values()))
+for label in labels + ['Overall']:
+    a, b = (g['overall'] if label == 'Overall' else g['by_bin'][label] for g in (dev,test))
+    print(f"{label:<10}{a['count']:>6}{b['count']:>6}", *(
+        f"{b[k]['mean'] - a[k]['mean']:>+11.5f}" if a['count'] else f"{'—':>11}" for k in metrics))
+print('\\nOverall means and 10th / 50th / 90th percentiles')
+for k, title in metrics.items():
+    for name, group in [('Dev', dev), ('Test', test)]:
+        print(f'{title:<12}{name:<6}', *(f"{group['overall'][k][q]:10.5f}" for q in ('mean','p10','median','p90')))
+""")
+md("## 5. Review the length and quality distributions")
+code("""
+import matplotlib.pyplot as plt
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4), layout='constrained')
+for name, group, color, offset, marker in [('Dev', dev, '#245990', -.18, 'o'), ('Test', test, '#ad4b12', .18, 's')]:
+    bins = [group['by_bin'][label] for label in labels]
+    x = [i + offset for i in range(len(labels))]
+    left.bar(x, [v['count'] for v in bins], width=.35, color=color, label=name)
+    for i, v in enumerate(bins):
+        if v['count']:
+            scores = v['bicleaner_score']
+            right.vlines(x[i], scores['p10'], scores['p90'], color=color, linewidth=2)
+            right.scatter(x[i], scores['mean'], marker=marker, color=color, s=45)
+for ax in (left, right):
+    ax.set_xticks(range(len(labels)), labels)
+    ax.set_xlabel('Japanese characters')
+    ax.set_axisbelow(True)
+    ax.grid(axis='y', alpha=.25)
+left.set(title='Pairs per bin', ylabel='Pairs')
+left.legend(frameon=False)
+right.set_xlim(-.5, len(labels) - .5)
+right.set(title='Bicleaner score by bin', ylabel='Mean and 10th–90th percentiles')
+right.ticklabel_format(axis='y', useOffset=False, style='plain')
+plt.show()
+print('Use manifest.jsonl and summary.json together:', OUT)
+""")
+md(
+    """Wait for Drive to sync. The original manifest is a byte-identical prefix of the new one. Keep the old corpus for reproducing training. Use a separate downstream output directory for the new release. Clear notebook outputs before sharing."""
 )
-dest = ROOT / "notebooks/jparacrawl_filtering_colab.ipynb"
-dest.parent.mkdir(parents=True, exist_ok=True)
-nbf.write(nb, dest)
-print(dest)
+save("migrate_add_test.ipynb")

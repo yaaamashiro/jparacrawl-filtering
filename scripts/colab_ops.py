@@ -18,13 +18,13 @@ def validate_mode(mode):
 
 def path_layout(repository, drive_root=Path("/content/drive/MyDrive"), local_root=Path("/content")):
     repository, drive_root, local_root = map(Path, (repository, drive_root, local_root))
-    work = drive_root / "jparacrawl-filtering"
+    work = drive_root / "jparacrawl-filtering-302k"
     return {
         "production": {
             "config": work / "config.yaml",
             "input": drive_root / "jparacrawl/v3/en-ja/en-ja.bicleaner05.txt",
             "work_dir": work,
-            "scratch_dir": local_root / "jparacrawl-filtering-scratch",
+            "scratch_dir": local_root / "jparacrawl-filtering-302k-scratch",
         },
         "smoke": {
             "config": repository / "configs/smoke.yaml",
@@ -62,6 +62,8 @@ def validate_run(mode, config_path, config, layout):
     for key in ("config", "input", "work_dir", "scratch_dir"):
         if key not in actual or canonical(actual[key]) != canonical(expected[key]):
             raise ValueError(f"{mode}: {key} must be {expected[key]}; got {actual.get(key)}")
+    if mode == "production" and config["target_size"] == 300000:
+        raise ValueError("Frozen 300k run. Use migrate_add_test.ipynb in the legacy workspace.")
     return config
 
 

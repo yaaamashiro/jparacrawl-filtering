@@ -1,4 +1,4 @@
-"""Export the completed selected Parquet into a reproducible text-only train/dev JSONL."""
+"""Export the completed selected Parquet into a reproducible text-only train/dev/test JSONL."""
 
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 import yaml
 
 CORPUS = "jparacrawl_v3_filtered"
-SPLIT_METHOD = "largest_remainder_then_sha256_seed_bin_pair_id_v1"
+SPLIT_METHOD = "largest_remainder_then_sha256_seed_bin_pair_id_dev_then_test_v2"
 
 
 def encode(value):
@@ -71,7 +71,7 @@ def inspect_source(config, root, source):
     with pq.ParquetFile(source) as parquet:
         schema = parquet.schema_arrow
         rows = parquet.metadata.num_rows
-    for name in ("pair_id", fields["ja"], fields["en"]):
+    for name in ("pair_id", fields["ja"], fields["en"], "ja_norm", "en_norm"):
         if name not in schema.names or not (
             pa.types.is_string(schema.field(name).type)
             or pa.types.is_large_string(schema.field(name).type)
@@ -115,6 +115,8 @@ def inspect_source(config, root, source):
 
 def load_pairs(db, source, schema, fields, seed):
     columns = ["pair_id", fields["ja"], fields["en"], "length_bin"]
+    if fields["ja"] != "ja_norm":
+        columns.extend(["ja_norm", "en_norm"])
     optional = [name for name in ("bicleaner_score", "source_line") if name in schema.names]
     aliases = ["ja", "en"] if "ja" in schema.names else []
     accepted_column = ["accepted"] if "accepted" in schema.names else []
@@ -123,7 +125,7 @@ def load_pairs(db, source, schema, fields, seed):
     db.execute("PRAGMA temp_store=FILE")
     db.execute("""CREATE TABLE pairs (
         position INTEGER PRIMARY KEY, pair_id TEXT NOT NULL UNIQUE,
-        ja TEXT NOT NULL, en TEXT NOT NULL, bin INTEGER NOT NULL,
+        ja TEXT NOT NULL, en TEXT NOT NULL, ja_norm TEXT NOT NULL, en_norm TEXT NOT NULL, bin INTEGER NOT NULL,
         score REAL, source_line INTEGER, rank TEXT NOT NULL,
         split TEXT NOT NULL DEFAULT 'train')""")
     position = 0
@@ -137,7 +139,10 @@ def load_pairs(db, source, schema, fields, seed):
                 if not isinstance(pair_id, str) or not pair_id.strip():
                     raise ValueError(f"Empty pair_id at source row {position + 1}")
                 ja, en = row[fields["ja"]], row[fields["en"]]
-                if any(not isinstance(t, str) or not t.strip() for t in (ja, en)):
+                if any(
+                    not isinstance(t, str) or not t.strip()
+                    for t in (ja, en, row["ja_norm"], row["en_norm"])
+                ):
                     raise ValueError(f"Empty training text at source row {position + 1}")
                 if aliases and (row["ja"] != ja or row["en"] != en):
                     raise ValueError("Source ja/en aliases disagree with config training_text")
@@ -157,13 +162,26 @@ def load_pairs(db, source, schema, fields, seed):
                 ):
                     raise ValueError(f"Invalid source_line at source row {position + 1}")
                 rank = hashlib.sha256(encode([seed, b, pair_id]).encode("utf-8")).hexdigest()
-                records.append((position, pair_id, ja, en, b, score, source_line, rank))
+                records.append(
+                    (
+                        position,
+                        pair_id,
+                        ja,
+                        en,
+                        row["ja_norm"],
+                        row["en_norm"],
+                        b,
+                        score,
+                        source_line,
+                        rank,
+                    )
+                )
                 counts[b] += 1
                 position += 1
             try:
                 db.executemany(
                     """INSERT INTO pairs
-                    (position,pair_id,ja,en,bin,score,source_line,rank) VALUES (?,?,?,?,?,?,?,?)""",
+                    (position,pair_id,ja,en,ja_norm,en_norm,bin,score,source_line,rank) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     records,
                 )
             except sqlite3.IntegrityError as error:
@@ -174,37 +192,42 @@ def load_pairs(db, source, schema, fields, seed):
     return counts, optional
 
 
-def split_pairs(db, counts, dev_size):
-    quotas = allocate_dev(counts, dev_size)
-    for b, quota in quotas.items():
-        db.execute(
-            """UPDATE pairs SET split='dev' WHERE position IN (
-            SELECT position FROM pairs WHERE bin=? ORDER BY rank,pair_id LIMIT ?)""",
-            (b, quota),
-        )
-    # Exact text comparison, not a text hash: detect leakage without collision assumptions.
-    leakage = db.execute("""SELECT 1 FROM pairs GROUP BY ja,en
-        HAVING COUNT(DISTINCT split)>1 LIMIT 1""").fetchone()
-    if leakage:
-        raise ValueError("Identical (ja_text, en_text) occurs in train and dev; export aborted")
-    actual = dict(db.execute("SELECT bin,COUNT(*) FROM pairs WHERE split='dev' GROUP BY bin"))
-    if any(actual.get(b, 0) != n for b, n in quotas.items()):
-        raise ValueError("Dev stratification validation failed")
-    split_counts = dict(db.execute("SELECT split,COUNT(*) FROM pairs GROUP BY split"))
-    if (
-        split_counts.get("dev", 0) != dev_size
-        or split_counts.get("train", 0) != sum(counts.values()) - dev_size
+def split_pairs(db, counts, dev_size, test_size):
+    remaining = counts.copy()
+    result = {}
+    for split, size in (("dev", dev_size), ("test", test_size)):
+        quotas = allocate_dev(remaining, size)
+        for b, quota in quotas.items():
+            changed = db.execute(
+                """UPDATE pairs SET split=? WHERE position IN (
+                SELECT position FROM pairs WHERE bin=? AND split='train'
+                ORDER BY rank,pair_id LIMIT ?)""",
+                (split, b, quota),
+            ).rowcount
+            if changed != quota:
+                raise ValueError(f"{split} quota mismatch in bin {b}")
+            remaining[b] -= quota
+        result[split] = quotas
+    for column in ("ja_norm", "en_norm", "ja,en"):
+        if db.execute(f"""SELECT 1 FROM pairs GROUP BY {column}
+                HAVING COUNT(DISTINCT split)>1 LIMIT 1""").fetchone():
+            raise ValueError(f"Cross-split leakage in {column}")
+    return {"all": counts, "train": remaining, **result}
+
+
+def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size=2000):
+    for name, value in (
+        ("expected_total", expected_total),
+        ("dev_size", dev_size),
+        ("test_size", test_size),
+        ("seed", seed),
     ):
-        raise ValueError("Train/dev size validation failed")
-    return quotas
-
-
-def export(config_path, expected_total=300000, dev_size=2000, seed=42):
-    for name, value in (("expected_total", expected_total), ("dev_size", dev_size), ("seed", seed)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
-    if expected_total < 1 or dev_size > expected_total:
-        raise ValueError("Require expected_total > 0 and dev_size <= expected_total")
+    if not dev_size or not test_size or dev_size + test_size >= expected_total:
+        raise ValueError("Require nonempty train, dev and test splits")
+    if expected_total == 300000:
+        raise ValueError("Frozen 300k corpus. Use migrate_add_test.ipynb")
     config_path = Path(config_path).expanduser().resolve()
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     root = Path(config["paths"]["work_dir"]).expanduser().resolve()
@@ -230,6 +253,24 @@ def export(config_path, expected_total=300000, dev_size=2000, seed=42):
     out.mkdir(parents=True, exist_ok=True)
     output = safe_child(out, "manifest.jsonl")
     summary_path = safe_child(out, "summary.json")
+    if output.exists() or summary_path.exists():
+        if not (output.is_file() and summary_path.is_file()):
+            raise FileExistsError(f"Incomplete export at {out}. Use a fresh work directory")
+        prior = read_json(summary_path)
+        if (
+            prior.get("complete") is True
+            and prior.get("split_method") == SPLIT_METHOD
+            and prior.get("source_sha256") == source_sha256
+            and prior.get("seed") == seed
+            and prior.get("text_fields") == fields
+            and prior.get("total_pairs") == rows
+            and prior.get("dev_pairs") == dev_size
+            and prior.get("test_pairs") == test_size
+            and prior.get("output_sha256") == file_hash(output)
+        ):
+            print(f"Verified existing export: {out}")
+            return prior
+        raise FileExistsError(f"Refusing to replace a different export at {out}")
     temporary = summary_temp = None
     try:
         # Keep SQLite on local temp storage, avoiding random I/O against mounted Drive.
@@ -239,9 +280,9 @@ def export(config_path, expected_total=300000, dev_size=2000, seed=42):
                 counts, optional = load_pairs(db, source, schema, fields, seed)
                 if sum(counts.values()) != expected_total:
                     raise ValueError("Selected row count changed while reading")
-                quotas = split_pairs(db, counts, dev_size)
+                bins = split_pairs(db, counts, dev_size, test_size)
                 print(
-                    f"Split validated: train={rows - dev_size:,}, dev={dev_size:,}, test=0",
+                    f"Split validated: train={rows - dev_size - test_size:,}, dev={dev_size:,}, test={test_size:,}",
                     flush=True,
                 )
                 checksum = hashlib.sha256()
@@ -283,20 +324,21 @@ def export(config_path, expected_total=300000, dev_size=2000, seed=42):
             "seed": seed,
             "split_method": SPLIT_METHOD,
             "total_pairs": rows,
-            "train_pairs": rows - dev_size,
+            "train_pairs": rows - dev_size - test_size,
             "dev_pairs": dev_size,
-            "test_pairs": 0,
+            "test_pairs": test_size,
             "text_fields": fields,
             "training_text": config["training_text"],
             "config": str(config_path),
             "provenance": provenance,
             "source_schema": [{"name": field.name, "type": str(field.type)} for field in schema],
             "length_bin_counts": {
-                "all": {str(b): counts[b] for b in sorted(counts)},
-                "train": {str(b): counts[b] - quotas[b] for b in sorted(counts)},
-                "dev": {str(b): quotas[b] for b in sorted(counts)},
+                group: {str(b): values[b] for b in sorted(counts)} for group, values in bins.items()
             },
             "validation": {
+                "cross_split_pair_id_overlap": 0,
+                "cross_split_ja_norm_overlap": 0,
+                "cross_split_en_norm_overlap": 0,
                 "unique_pair_ids": True,
                 "train_dev_pair_id_overlap": 0,
                 "train_dev_text_pair_overlap": 0,
@@ -316,7 +358,6 @@ def export(config_path, expected_total=300000, dev_size=2000, seed=42):
             json.dump(summary, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
         # summary.json is the completion marker; publish it only after the corpus.
-        summary_path.unlink(missing_ok=True)
         temporary.replace(output)
         summary_temp.replace(summary_path)
         print(
@@ -333,10 +374,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--expected-total", type=int, default=300000)
+    parser.add_argument("--expected-total", type=int, default=302000)
     parser.add_argument("--dev-size", type=int, default=2000)
+    parser.add_argument("--test-size", type=int, default=2000)
     args = parser.parse_args()
-    export(args.config, expected_total=args.expected_total, dev_size=args.dev_size, seed=args.seed)
+    export(
+        args.config,
+        expected_total=args.expected_total,
+        dev_size=args.dev_size,
+        test_size=args.test_size,
+        seed=args.seed,
+    )
 
 
 if __name__ == "__main__":

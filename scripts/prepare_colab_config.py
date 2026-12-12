@@ -17,7 +17,7 @@ def prepare_config(defaults, config, input_path, work):
         c["paths"].update(
             input=str(input_path),
             work_dir=str(work),
-            scratch_dir="/content/jparacrawl-filtering-scratch",
+            scratch_dir="/content/jparacrawl-filtering-302k-scratch",
         )
         c["language_id"]["model_path"] = str(work / "models/lid.176.ftz")
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +43,6 @@ def prepare_mode_config(defaults, mode, layout, config_path=None):
         c["target_size"] = 5000
         c["bicleaner"].update(candidate_size=10000, shard_size=5000)
     else:
-        c["target_size"] = 300000
         c["bicleaner"].update(
             model="bitextor/bicleaner-ai-full-en-ja",
             candidate_size=1000000,

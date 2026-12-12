@@ -1,12 +1,18 @@
 # JParaCrawl Filtering
 
-Build a Japanese–English training corpus for Direct Speech-to-Speech Translation research from JParaCrawl v3. The pipeline filters for translation quality and natural, sentence-like text, then selects **300,000 sentence pairs**, primarily with Japanese sentences of 30–99 characters.
+Build a Japanese–English training corpus for Direct Speech-to-Speech Translation research from JParaCrawl v3. The pipeline filters for translation quality and natural, sentence-like text, then selects **302,000 sentence pairs**, primarily with Japanese sentences of 30–99 characters.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yaaamashiro/jparacrawl-filtering/blob/main/notebooks/jparacrawl_filtering_colab.ipynb)
 
 - **Selection** — Normalization and rule filtering → exact pair deduplication → Bicleaner-AI → one-side deduplication → length-bin selection
 - **Resume** — Continue from checkpoints stored on Google Drive
 - **Outputs** — Selected Parquet, audit CSVs, statistical reports, and training JSONL
+
+## Already trained on the original 300,000 pairs?
+
+Use the [one-time CPU migration notebook](https://colab.research.google.com/github/Yaaamashiro/jparacrawl-filtering/blob/main/notebooks/migrate_add_test.ipynb) and choose **Runtime → Run all**. Mount the Drive with the original `MyDrive/jparacrawl-filtering/` workspace. Keep the old config, checkpoints and outputs in place.
+
+The migration verifies the teacher input and copies the original JSONL byte for byte before appending 2,000 Test pairs. It creates `outputs/text-corpus-v2/{manifest.jsonl,summary.json,test.jsonl}` and stops if that directory already exists. Review the Dev/Test comparison before using the new release. [Migration checks and downstream handoff](docs/reference.md#one-time-test-migration)
 
 ## Using Google Colab
 
@@ -24,7 +30,7 @@ Build a Japanese–English training corpus for Direct Speech-to-Speech Translati
 
 Production scoring targets an NVIDIA L4. The notebook sets up a separate Python 3.11 worker environment. The default run mode is `production`. Smoke mode uses separate input and work directories and selects up to 5,000 pairs from the first 50,000 input lines by default.
 
-Production configuration and outputs are stored in `MyDrive/jparacrawl-filtering/`. After changing run modes, rerun step 4 to select the configuration. Input formats, settings, and resume behavior are covered in the operational reference. [Operational reference](docs/reference.md)
+Production configuration and outputs are stored in `MyDrive/jparacrawl-filtering-302k/`. After changing run modes, rerun step 4 to select the configuration. Input formats, settings, and resume behavior are covered in the operational reference. [Operational reference](docs/reference.md)
 
 ## Outputs
 
@@ -33,12 +39,12 @@ Production configuration and outputs are stored in `MyDrive/jparacrawl-filtering
 | `outputs/selected/selected.parquet` | Selected pairs with raw and normalized text, IDs, and scores |
 | `outputs/audit/*.csv` | Accepted and rejected samples for manual review |
 | `outputs/stats/report.md` | Stage retention, rejection reasons, and length and score distributions. CSV, JSON, and PNG files are saved alongside the report |
-| `outputs/text-corpus/manifest.jsonl` | Training pairs with `train` / `dev` assignments |
+| `outputs/text-corpus/manifest.jsonl` | Pairs with `train` / `dev` / `test` assignments |
 | `outputs/text-corpus/summary.json` | Counts, text field names, source and output SHA256 hashes, and split counts by length bin |
 
 ### Training JSONL
 
-Step 11 splits the selected 300,000 pairs into **298,000 training pairs and 2,000 development pairs**, using seed `42` by default. The development split is stratified by length bin, and each pair retains its original `pair_id`. The `training_text` setting determines whether raw or normalized text is exported. Identical input, settings, and seed produce identical JSONL.
+Step 11 splits the selected 302,000 pairs into **298,000 train, 2,000 dev and 2,000 test pairs**, using seed `42` by default. Dev and Test are stratified by Japanese length bin. Each pair retains its original `pair_id`. The exporter checks both normalized languages independently for cross-split overlap. The `training_text` setting determines whether raw or normalized text is exported. Identical input, settings, and seed produce identical JSONL.
 
 ```json
 {"pair_id":"p000012345678","split":"train","ja_text":"これは例文です。","en_text":"This is an example.","corpus":"jparacrawl_v3_filtered","length_bin":2,"bicleaner_score":0.998,"source_line":12345678}
@@ -55,7 +61,7 @@ uv sync --locked --extra lid --extra dev
 uv run python scripts/synthetic_demo.py
 ```
 
-For a real-data run, copy the default configuration and adjust the input, work directory, and model paths for your environment. The following commands assume that your copy is named `config.yaml`. [Default configuration](configs/default.yaml)
+For a fresh real-data run, use a separate work directory. Keep the original 300k configuration and workspace reserved for migration. Copy the default configuration and adjust the input, work directory, and model paths for your environment. The following commands assume that your copy is named `config.yaml`. [Default configuration](configs/default.yaml)
 
 ```bash
 uv run python -m jparacrawl_filtering validate-config --config config.yaml

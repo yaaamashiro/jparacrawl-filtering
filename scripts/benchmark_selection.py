@@ -1,4 +1,4 @@
-"""Optional CPU smoke test: stream 310k synthetic candidates and select exactly 300k."""
+"""Optional CPU smoke test: stream 310k synthetic candidates and select exactly 302k."""
 
 import argparse
 import logging
@@ -12,7 +12,7 @@ from jparacrawl_filtering.ranking import select_rows
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pairs", type=int, default=310000)
-    p.add_argument("--target-size", type=int, default=300000)
+    p.add_argument("--target-size", type=int, default=302000)
     p.add_argument("--scratch", type=Path, default=Path(".work/selection-benchmark"))
     args = p.parse_args()
     root = Path(__file__).resolve().parents[1]

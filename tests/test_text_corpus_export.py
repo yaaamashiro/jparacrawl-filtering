@@ -74,11 +74,13 @@ def read_records(root):
 
 
 def test_exact_production_allocation():
-    counts = {0: 6000, 1: 45000, 2: 120000, 3: 99000, 4: 30000}
+    counts = {0: 6040, 1: 45300, 2: 120800, 3: 99660, 4: 30200}
     dev = corpus.allocate_dev(counts, 2000)
     assert dev == {0: 40, 1: 300, 2: 800, 3: 660, 4: 200}
     assert sum(dev.values()) == 2000
-    assert sum(counts[b] - dev[b] for b in counts) == 298000
+    test = corpus.allocate_dev({b: n - dev[b] for b, n in counts.items()}, 2000)
+    assert test == dev
+    assert sum(counts[b] - dev[b] - test[b] for b in counts) == 298000
 
 
 def test_quota_rounding_is_stratified_and_ties_are_stable():
@@ -95,13 +97,13 @@ def test_quota_rounding_is_stratified_and_ties_are_stable():
 def test_deterministic_export_hash_ids_schema_and_no_leakage(tmp_path):
     root, config, source, rows = make_source(tmp_path)
     before = snapshot(root)
-    first = corpus.export(config, expected_total=20, dev_size=4)
+    first = corpus.export(config, expected_total=20, dev_size=4, test_size=3)
     manifest = root / "outputs/text-corpus/manifest.jsonl"
     first_bytes = manifest.read_bytes()
     records = read_records(root)
     assert [r["pair_id"] for r in records] == [r["pair_id"] for r in rows]
     assert len({r["pair_id"] for r in records}) == 20
-    assert Counter(r["split"] for r in records) == {"train": 16, "dev": 4}
+    assert Counter(r["split"] for r in records) == {"train": 13, "dev": 4, "test": 3}
     for r, original in zip(records, rows):
         assert set(r) == {
             "pair_id",
@@ -128,9 +130,15 @@ def test_deterministic_export_hash_ids_schema_and_no_leakage(tmp_path):
     assert first["source_sha256"] == corpus.file_hash(source)
     assert first["output_sha256"] == corpus.file_hash(manifest)
     assert first["length_bin_counts"]["dev"] == {"0": 1, "1": 1, "2": 1, "3": 1, "4": 0}
-    assert first["test_pairs"] == 0
+    assert first["test_pairs"] == 3
     assert len(list((root / "outputs/text-corpus").iterdir())) == 2
-    second = corpus.export(config, expected_total=20, dev_size=4)
+    again_root, again_config, *_ = make_source(tmp_path / "again")
+    again = corpus.export(again_config, expected_total=20, dev_size=4, test_size=3)
+    assert again["output_sha256"] == first["output_sha256"]
+    assert read_records(again_root) == records
+    mtime = manifest.stat().st_mtime_ns
+    second = corpus.export(config, expected_total=20, dev_size=4, test_size=3)
+    assert manifest.stat().st_mtime_ns == mtime
     assert first_bytes == manifest.read_bytes()
     assert first == second
     assert before == snapshot(root)
@@ -138,7 +146,7 @@ def test_deterministic_export_hash_ids_schema_and_no_leakage(tmp_path):
 
 def test_raw_config_is_respected_without_normalizing(tmp_path):
     root, config, _, rows = make_source(tmp_path, training_text="raw")
-    summary = corpus.export(config, expected_total=20, dev_size=4)
+    summary = corpus.export(config, expected_total=20, dev_size=4, test_size=3)
     assert summary["text_fields"] == {"ja": "ja_raw", "en": "en_raw"}
     for original, result in zip(rows, read_records(root)):
         assert result["ja_text"] == original["ja_raw"]
@@ -147,9 +155,12 @@ def test_raw_config_is_respected_without_normalizing(tmp_path):
 
 def test_different_seed_changes_dev_membership(tmp_path):
     root, config, _, _ = make_source(tmp_path)
-    corpus.export(config, expected_total=20, dev_size=4, seed=42)
+    corpus.export(config, expected_total=20, dev_size=4, test_size=3, seed=42)
     first_dev = {r["pair_id"] for r in read_records(root) if r["split"] == "dev"}
-    corpus.export(config, expected_total=20, dev_size=4, seed=43)
+    with pytest.raises(FileExistsError):
+        corpus.export(config, expected_total=20, dev_size=4, test_size=3, seed=43)
+    root, config, *_ = make_source(tmp_path / "new")
+    corpus.export(config, expected_total=20, dev_size=4, test_size=3, seed=43)
     second_dev = {r["pair_id"] for r in read_records(root) if r["split"] == "dev"}
     assert first_dev != second_dev
 
@@ -182,7 +193,7 @@ def test_invalid_corpus_is_rejected_without_touching_source(tmp_path, problem):
     pq.write_table(pa.Table.from_pylist(rows), source)
     before = snapshot(root)
     with pytest.raises(ValueError):
-        corpus.export(config, expected_total=20, dev_size=4)
+        corpus.export(config, expected_total=20, dev_size=4, test_size=3)
     assert before == snapshot(root)
     assert not (root / "outputs/text-corpus/summary.json").exists()
     assert not (root / "outputs/text-corpus/manifest.jsonl").exists()
@@ -190,10 +201,10 @@ def test_invalid_corpus_is_rejected_without_touching_source(tmp_path, problem):
 
 def test_wrong_total_uses_production_guard_and_preserves_previous_export(tmp_path):
     root, config, _, _ = make_source(tmp_path)
-    corpus.export(config, expected_total=20, dev_size=4)
+    corpus.export(config, expected_total=20, dev_size=4, test_size=3)
     out = root / "outputs/text-corpus"
     before = {p.name: p.read_bytes() for p in out.iterdir()}
-    with pytest.raises(ValueError, match="300,000"):
+    with pytest.raises(ValueError, match="302,000"):
         corpus.export(config)
     assert {p.name: p.read_bytes() for p in out.iterdir()} == before
 
@@ -204,7 +215,7 @@ def test_selected_manifest_checksum_is_verified(tmp_path):
         json.dumps({"rows": 20, "sha256": "wrong"}), encoding="utf-8"
     )
     with pytest.raises(ValueError, match="SHA256"):
-        corpus.export(config, expected_total=20, dev_size=4)
+        corpus.export(config, expected_total=20, dev_size=4, test_size=3)
     assert not (root / "outputs/text-corpus/manifest.jsonl").exists()
 
 
@@ -216,7 +227,7 @@ def test_checkpoint_config_mismatch_and_real_schema(prepared):
     config_path = root / "config.yaml"
     config_path.write_text(yaml.safe_dump(prepared), encoding="utf-8")
     before = snapshot(root)
-    summary = corpus.export(config_path, expected_total=4, dev_size=1)
+    summary = corpus.export(config_path, expected_total=4, dev_size=1, test_size=1)
     assert summary["provenance"]["select_identity"] == stores["select"].identity
     assert summary["provenance"]["training_aliases_checked"]
     assert {f["name"] for f in summary["source_schema"]} >= {
@@ -233,7 +244,7 @@ def test_checkpoint_config_mismatch_and_real_schema(prepared):
     prepared["training_text"] = "raw"
     config_path.write_text(yaml.safe_dump(prepared), encoding="utf-8")
     with pytest.raises(ValueError, match="training_text differs"):
-        corpus.export(config_path, expected_total=4, dev_size=1)
+        corpus.export(config_path, expected_total=4, dev_size=1, test_size=1)
 
 
 def test_cli_uses_no_pipeline_import_and_optional_metadata_is_optional(tmp_path):
@@ -246,7 +257,7 @@ def test_cli_uses_no_pipeline_import_and_optional_metadata_is_optional(tmp_path)
     script = ROOT / "scripts/export_text_corpus.py"
     program = """
 import runpy, sys
-sys.argv = [sys.argv[1], '--config', sys.argv[2], '--expected-total', '20', '--dev-size', '4']
+sys.argv = [sys.argv[1], '--config', sys.argv[2], '--expected-total', '20', '--dev-size', '4', '--test-size', '3']
 runpy.run_path(sys.argv[0], run_name='__main__')
 assert not any(n == 'jparacrawl_filtering' or n.startswith('jparacrawl_filtering.') for n in sys.modules)
 """
@@ -258,3 +269,19 @@ assert not any(n == 'jparacrawl_filtering' or n.startswith('jparacrawl_filtering
     )
     assert result.returncode == 0, result.stderr
     assert all("source_line" not in r and "bicleaner_score" not in r for r in read_records(root))
+
+
+@pytest.mark.parametrize("field", ["ja_norm", "en_norm"])
+def test_one_side_leakage_even_when_exporting_raw(tmp_path, field):
+    root, config, source, rows = make_source(tmp_path, training_text="raw")
+    for r in rows:
+        r[field] = "same normalized side"
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    with pytest.raises(ValueError, match=field):
+        corpus.export(config, expected_total=20, dev_size=4, test_size=3)
+    assert not (root / "outputs/text-corpus/manifest.jsonl").exists()
+
+
+def test_frozen_corpus_cannot_be_resplit(tmp_path):
+    with pytest.raises(ValueError, match="Frozen"):
+        corpus.export(tmp_path / "config.yaml", expected_total=300000)
