@@ -72,7 +72,7 @@ def test_colab_config_preserves_existing_drive_settings(tmp_path):
     first = helper.prepare_config(defaults, config, tmp_path / "input.tsv", tmp_path)
     assert first["paths"]["input"] == str(tmp_path / "input.tsv")
     config.write_text(
-        config.read_text(encoding="utf-8").replace("target_size: 300000", "target_size: 123"),
+        config.read_text(encoding="utf-8").replace("target_size: 302000", "target_size: 123"),
         encoding="utf-8",
     )
     preserved = helper.prepare_config(defaults, config, tmp_path / "other.tsv", tmp_path)
