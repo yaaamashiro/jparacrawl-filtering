@@ -17,7 +17,7 @@ def prepare_config(defaults, config, input_path, work):
         c["paths"].update(
             input=str(input_path),
             work_dir=str(work),
-            scratch_dir="/content/jparacrawl-filtering-302k-scratch",
+            scratch_dir=f"/content/{work.name}-scratch",
         )
         c["language_id"]["model_path"] = str(work / "models/lid.176.ftz")
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -43,14 +43,7 @@ def prepare_mode_config(defaults, mode, layout, config_path=None):
         c["target_size"] = 5000
         c["bicleaner"].update(candidate_size=10000, shard_size=5000)
     else:
-        c["bicleaner"].update(
-            model="bitextor/bicleaner-ai-full-en-ja",
-            candidate_size=1000000,
-            batch_size="auto",
-            device="cuda",
-            shard_size=100000,
-            benchmark_pairs=100000,
-        )
+        c["bicleaner"]["device"] = "cuda"
     validate_run(mode, config_path, c, layout)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with config_path.open("x", encoding="utf-8") as f:
@@ -66,8 +59,9 @@ def main():
     parser.add_argument("--drive-root", type=Path, default=Path("/content/drive/MyDrive"))
     parser.add_argument("--local-root", type=Path, default=Path("/content"))
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--production-name", default="302k")
     args = parser.parse_args()
-    layout = path_layout(args.repository, args.drive_root, args.local_root)
+    layout = path_layout(args.repository, args.drive_root, args.local_root, args.production_name)
     c = prepare_mode_config(args.defaults, args.mode, layout, args.config)
     print(
         json.dumps(

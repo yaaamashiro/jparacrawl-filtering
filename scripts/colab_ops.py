@@ -4,6 +4,7 @@ import gzip
 import itertools
 import json
 import random
+import re
 import shlex
 import subprocess
 import tempfile
@@ -16,15 +17,24 @@ def validate_mode(mode):
     return mode
 
 
-def path_layout(repository, drive_root=Path("/content/drive/MyDrive"), local_root=Path("/content")):
+def path_layout(
+    repository,
+    drive_root=Path("/content/drive/MyDrive"),
+    local_root=Path("/content"),
+    production_name="302k",
+):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", production_name) or production_name == "smoke":
+        raise ValueError(
+            "Use a production name like 'run-01' (lowercase, digits, _ or -; smoke is reserved)"
+        )
     repository, drive_root, local_root = map(Path, (repository, drive_root, local_root))
-    work = drive_root / "jparacrawl-filtering-302k"
+    work = drive_root / f"jparacrawl-filtering-{production_name}"
     return {
         "production": {
             "config": work / "config.yaml",
             "input": drive_root / "jparacrawl/v3/en-ja/en-ja.bicleaner05.txt",
             "work_dir": work,
-            "scratch_dir": local_root / "jparacrawl-filtering-302k-scratch",
+            "scratch_dir": local_root / f"{work.name}-scratch",
         },
         "smoke": {
             "config": repository / "configs/smoke.yaml",
@@ -41,6 +51,10 @@ def canonical(path):
 
 def validate_layout(layout):
     smoke, production = layout["smoke"], layout["production"]
+    for key in ("work_dir", "scratch_dir", "config"):
+        path = production[key]
+        if canonical(path) != canonical(path.parent) / path.name:
+            raise ValueError(f"Production {key} must not redirect to another location")
     for key in ("config", "input", "work_dir", "scratch_dir"):
         if canonical(smoke[key]) == canonical(production[key]):
             raise ValueError(f"Smoke and production {key} must be separate")
@@ -62,8 +76,6 @@ def validate_run(mode, config_path, config, layout):
     for key in ("config", "input", "work_dir", "scratch_dir"):
         if key not in actual or canonical(actual[key]) != canonical(expected[key]):
             raise ValueError(f"{mode}: {key} must be {expected[key]}; got {actual.get(key)}")
-    if mode == "production" and config["target_size"] == 300000:
-        raise ValueError("Frozen 300k run. Use migrate_add_test.ipynb in the legacy workspace.")
     return config
 
 

@@ -1,11 +1,16 @@
 # Local verification
 
-## Three-way split
+## Configurable export
 
-Two independent exports of 302,000 synthetic pairs with seed 42 produced identical JSONL hashes. Each run yielded 298,000 Train, 2,000 Dev and 2,000 Test pairs. For this fixture, Dev and Test each contained 40 / 300 / 800 / 660 / 200 pairs. Migration tests use smaller synthetic pipeline checkpoints. The results below describe earlier versions.
+On Windows with Python 3.12, two independent 300,000-row synthetic exports with Test disabled produced identical JSONL hashes. For a separate 302,000-row synthetic fixture, the default three-way export matched the previous exporter's JSONL byte for byte. Both checks preserved the source Parquet hash.
 
+The downstream speech project's external manifest validator accepted four synthetic exports, covering every combination of enabled and disabled holdouts. These checks used the actual selection schema and test doubles for language identification and scoring. They did not run speech synthesis.
 
-## Text corpus export
+## Earlier three-way split
+
+Two independent exports of 302,000 synthetic pairs with seed 42 produced identical JSONL hashes. Each run yielded 298,000 Train, 2,000 Dev and 2,000 Test pairs. For this fixture, Dev and Test each contained 40 / 300 / 800 / 660 / 200 pairs.
+
+## Earlier two-way text corpus export
 
 Verification used synthetic data on a Windows CPU environment. The exporter checks `training_text` and the source fields against the production configuration and selected Parquet when it runs.
 
@@ -28,8 +33,6 @@ All 113 pytest tests passed on both Python 3.11 and 3.12. Ruff and notebook sche
 - Verified that configuration mismatches, incomplete generations, mixed upstream generations or exports, and reads above 1.1 million physical rows were rejected before scanning data. Source changes during a run also prevented completion.
 - Checked that file contents and modification times in the data, checkpoints, selected, audit, models, and configuration paths were preserved on success and failure. `git diff 74a0029 -- src scripts/bootstrap_colab.py configs/default.yaml uv.lock` showed no changes.
 - Verified that notebook step 10 invoked the dedicated statistics script through the worker environment.
-
-The user reported 16,668,661 pairs processed during production scoring, 1,000,000 score candidates, 977,822 pairs accepted after deduplication, 300,000 selected pairs, and a completed audit. The local verification used only synthetic data.
 
 ## Earlier pipeline verification (2026-10-29)
 
@@ -65,21 +68,6 @@ Tests ran on a Windows CPU environment using synthetic sentence pairs.
 | Distributed input format | Streamed the official NTT v3 archive and verified that the first record had five columns, with English in column 3 and Japanese in column 4 using zero-based indexing. The text was neither saved nor displayed |
 
 Synthetic demo scores came from a test double. Real Bicleaner CPU and GPU inference, NVIDIA L4 throughput and VRAM usage, Colab Drive mounting and synchronization after a disconnect, and selection of 300,000 pairs from the full corpus are outside the scope of these local checks. Use the Colab notebook to validate those runs. Its repository URL is set to `Yaaamashiro/jparacrawl-filtering`.
-
-## User-reported Colab smoke result
-
-The following counts were reported by the user for a Colab smoke run on real data.
-
-| Stage | Input / accepted | Rejected |
-| --- | ---: | ---: |
-| Input / normalize | 50,000 | 0 |
-| Rule-filter | 38,247 | 11,753 |
-| Speech-filter | 36,536 | 1,711 |
-| Exact normalized pair dedup | 21,923 | 14,613 |
-| Bicleaner processed | 21,923 | — |
-| Top candidates | 10,000 | 11,923 |
-
-The reported run used an NVIDIA L4 with 23,034 MiB of VRAM and Bicleaner-AI 3.6. GPU scoring reached approximately 133 pairs per second and exited with code 0. The exact duplicate count reflects this input. The operational changes were outside the deduplication rules, pipeline source, existing bootstrap, default configuration, and dependency lockfile. The reported data and checkpoints were managed in the user's Colab and Drive environment.
 
 ## Reproduce the local checks
 

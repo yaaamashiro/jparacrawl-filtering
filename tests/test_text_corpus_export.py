@@ -282,6 +282,115 @@ def test_one_side_leakage_even_when_exporting_raw(tmp_path, field):
     assert not (root / "outputs/text-corpus/manifest.jsonl").exists()
 
 
-def test_frozen_corpus_cannot_be_resplit(tmp_path):
-    with pytest.raises(ValueError, match="Frozen"):
-        corpus.export(tmp_path / "config.yaml", expected_total=300000)
+@pytest.mark.parametrize("dev,test", [(4, 3), (4, 0), (0, 3), (0, 0)])
+def test_configured_splits_match_explicit_export(tmp_path, dev, test):
+    root, config, *_ = make_source(tmp_path)
+    settings = yaml.safe_load(config.read_bytes())
+    settings.update(target_size=20, text_export=dict(dev_size=dev, test_size=test, seed=9))
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    result = corpus.export(config)
+    assert result["total_pairs"] == 20
+    assert result["train_pairs"] == 20 - dev - test
+    assert result["seed"] == 9
+    assert (result["dev_pairs"], result["test_pairs"]) == (dev, test)
+    assert Counter(r["split"] for r in read_records(root)) == Counter(
+        train=20 - dev - test, dev=dev, test=test
+    )
+    _, other, *_ = make_source(tmp_path / "other")
+    explicit = corpus.export(other, expected_total=20, dev_size=dev, test_size=test, seed=9)
+    assert explicit["output_sha256"] == result["output_sha256"]
+
+
+def test_cli_overrides_config_and_existing_export_is_preserved(tmp_path):
+    root, config, *_ = make_source(tmp_path)
+    settings = yaml.safe_load(config.read_bytes())
+    settings.update(target_size=21, text_export=dict(dev_size=4, test_size=1, seed=7))
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected 21"):
+        corpus.export(config)
+    subprocess.run(
+        [
+            sys.executable,
+            ROOT / "scripts/export_text_corpus.py",
+            "--config",
+            config,
+            "--expected-total",
+            "20",
+            "--dev-size",
+            "3",
+            "--test-size",
+            "0",
+            "--seed",
+            "0",
+        ],
+        check=True,
+    )
+    folder = root / "outputs/text-corpus"
+    summary = corpus.read_json(folder / "summary.json")
+    assert (summary["dev_pairs"], summary["test_pairs"], summary["seed"]) == (3, 0, 0)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    with pytest.raises(FileExistsError):
+        corpus.export(config, expected_total=20)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+def test_three_hundred_thousand_is_an_ordinary_target(tmp_path):
+    _, config, *_ = make_source(tmp_path)
+    with pytest.raises(ValueError, match="Expected 300,000 selected pairs, found 20"):
+        corpus.export(config, expected_total=300000)
+
+
+@pytest.mark.parametrize("problem", ["missing_summary", "other_method", "bad_train_count"])
+def test_unknown_or_incomplete_exports_are_never_replaced(tmp_path, problem):
+    root, config, *_ = make_source(tmp_path)
+    options = dict(expected_total=20, dev_size=4, test_size=0)
+    summary = corpus.export(config, **options)
+    out = root / "outputs/text-corpus"
+    marker = out / "summary.json"
+    if problem == "missing_summary":
+        marker.unlink()
+    else:
+        if problem == "other_method":
+            summary.pop("split_method")
+        else:
+            summary["train_pairs"] += 1
+        marker.write_text(json.dumps(summary), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    with pytest.raises(FileExistsError):
+        corpus.export(config, **options)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_export_settings_do_not_invalidate_filter_checkpoints(prepared):
+    def select():
+        stores = Pipeline(
+            prepared, resume=True, lid=demo.SyntheticLanguageID(), scorer=demo.SyntheticScorer()
+        ).execute(until="select")
+        return {stage: store.identity for stage, store in stores.items()}
+
+    prepared.pop("text_export")
+    original = select()
+    prepared["text_export"] = {"dev_size": 1, "test_size": 1, "seed": 123}
+    assert select() == original
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        {"dev": 4},
+        {"dev_size": -1},
+        {"test_size": True},
+        {"seed": "42"},
+        {"dev_size": 10, "test_size": 10},
+    ],
+)
+def test_invalid_split_config_fails_before_writing(tmp_path, bad):
+    root, config, *_ = make_source(tmp_path)
+    settings = yaml.safe_load(config.read_bytes())
+    settings.update(target_size=20, text_export=bad)
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with pytest.raises(ValueError):
+        corpus.export(config)
+    assert not (root / "outputs/text-corpus").exists()

@@ -1,5 +1,10 @@
 seed: 42
 target_size: 302000
+# Only scripts/export_text_corpus.py uses these settings. Train gets the remainder.
+text_export:
+  dev_size: 2000
+  test_size: 2000
+  seed: 42
 batch_size: 10000
 paths:
   input: /content/drive/MyDrive/jparacrawl/v3/en-ja/en-ja.bicleaner05.txt

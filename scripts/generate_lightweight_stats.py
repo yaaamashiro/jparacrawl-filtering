@@ -459,7 +459,7 @@ def generate(config_path, resume=False):
     io = {}
     for name, label in (("score", "candidate"), ("dedup", "dedup")):
         log(
-            "Reading top-1M candidates..."
+            f"Reading {metadata[name]['counts']['accepted']:,} ranked candidates..."
             if name == "score"
             else "Reading deduplicated candidates..."
         )

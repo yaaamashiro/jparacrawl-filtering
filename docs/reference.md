@@ -14,6 +14,8 @@ Use the extracted TSV or a gzip-compressed copy of that TSV. Keep `quoting: fals
 | Scratch directory | `/content/jparacrawl-filtering-302k-scratch` | `/content/jparacrawl-filtering-smoke-scratch` |
 | Default target size / candidate limit / inference shard size | 302,000 / 1,000,000 / 100,000 | 5,000 / 10,000 / 5,000 |
 
+The table shows the default production name `302k`. Set `PRODUCTION_NAME` in step 0 to a new label such as `pilot-01` for a separate production configuration, work directory, model path and scratch directory. Use lowercase letters, digits, underscores or hyphens, starting with a letter or digit. The name `smoke` is reserved. A label only names the workspace. Set the actual selection size in its YAML.
+
 The notebook verifies that the paths match the run mode and reuses the existing YAML configuration. A new production configuration uses `device: cuda`. In smoke mode, `head` takes the first rows, while `random` scans the entire input and samples with a fixed seed. Set `REBUILD_SMOKE_INPUT = True` to rebuild an existing smoke sample.
 
 The local CLI resolves relative paths from the working directory. It identifies input files by path, size, and modification time. Set `input.sha256` to verify the hash of the entire input at startup. [Default configuration](../configs/default.yaml)
@@ -66,21 +68,31 @@ After an interruption, the pipeline rebuilds local SQLite indexes and the set of
 
 - **Audit** — Sample 500 accepted and 200 rejected pairs with a fixed seed. Review translation alignment, web fragments, and suitability for speech in the CSV files under `outputs/audit/`.
 - **Lightweight statistics** — Read stage counts and rejection reasons from manifests and project only the required columns from the candidate, deduplicated candidate, and selected data. Distributions cover those three groups. For `score` and `dedup`, the script reads only parts that contain accepted rows and stops before reading if those parts exceed 1.1 million rows in either stage. See `stats.json` under `io` for actual row counts, `length_bins.csv` for length comparisons, and `report.md` for the summary. A pair can have several rejection reasons, so reason counts can differ from the number of rejected pairs. `--resume` reuses a completed report when the inputs and output checksums match.
-- **Text corpus** — Use `ja_norm` / `en_norm` when `training_text` is `normalized` and `ja_raw` / `en_raw` when it is `raw`. The exporter checks ID uniqueness, nonempty fields, and cross-split overlap of each normalized language, including for raw exports. It allocates Dev with the largest remainder method on observed bin counts, then Test on the remaining counts. Ties favor lower bin IDs. Within bins, the lowest SHA-256 ranks of compact JSON arrays containing the seed, bin and original pair ID go to Dev, followed by Test. Train gets the remainder. Rows retain their source order. The defaults are 302,000 total, 2,000 Dev, 2,000 Test and seed 42. For a small example use `--expected-total 20 --dev-size 4 --test-size 3`. An identical completed export can be reused. Use another work directory for changed settings.
 
-## One-time Test migration
+## Export settings
 
-The [migration notebook](../notebooks/migrate_add_test.ipynb) runs independently of the pipeline. On a CPU runtime, choose **Run all** and mount Drive. The equivalent command in a configured worker is
+The standalone exporter reads only the selected data and its metadata. It runs on CPU and does not run filtering or scoring. Step 11 uses the same command as a local export.
 
 ```bash
-python scripts/migrate_add_test.py --work-dir /content/drive/MyDrive/jparacrawl-filtering --seed 42
+python scripts/export_text_corpus.py --config config.yaml
 ```
 
-1. Check all completed checkpoint generations and their upstream chain. Verify the frozen JSONL hash, selected export identity, selected Parquet hash and ordered rows. Check the canonical T2TT input against the saved 200,000-update training snapshot using ordered `pair_id`, `split`, `ja_text` and `en_text` with the teacher's JSON serialization. This covers the declared Train and Dev inputs. Any additional training or model-selection data would require a separate check.
-2. Read the original one-side deduplication output and exclude the frozen IDs and either normalized side. Use stored Japanese character counts to reconstruct bins. Match Dev counts of **0 / 232 / 800 / 704 / 264** in ascending bin order. The short bin is exhausted, so the worker scans all 167 stored scoring shards once (about 4.16 GB), keeping only 10–29 character candidates. It checks each input shard against its recorded SHA-256. It runs no inference.
-3. Within each bin, visit Dev in descending score order, breaking ties by ID. Choose the closest available score, favoring higher scores on ties. Compare up to 32 neighbors on either side of the insertion point in the group sorted by Japanese length, English word count, character ratio and seeded hash. Prefer smaller differences in that order. Reject any reused ID or normalized side, including within Test. There is no fixed score floor. Previously selected high scores may be unattainable. Unfilled quotas stop the export with achieved counts and deficits. Model evaluation results play no role.
-4. Inspect the comparison table and plot. The new summary records overall and per-bin distributions, original prefix length and SHA-256, complete output and Test hashes, generation identities and sampling conditions. The new manifest is the original file followed by the exact bytes of `test.jsonl`. Only accept a completed `summary.json`. Preserve and move aside any interrupted v2 directory before retrying.
+| YAML key | CLI override | Default | Meaning |
+| --- | --- | ---: | --- |
+| `target_size` | `--expected-total` | 302000 | Required Parquet row count |
+| `text_export.dev_size` | `--dev-size` | 2000 | Dev pairs |
+| `text_export.test_size` | `--test-size` | 2000 | Test pairs |
+| `text_export.seed` | `--seed` | 42 | Split seed, independent of the top-level audit seed |
 
-### Handoff to ja-en-direct-s2st-corpus
+CLI flags take precedence for this export. The exporter uses the defaults for missing keys, including configurations created before `text_export` was introduced. Sizes and seed must be nonnegative integers. Either holdout may have zero pairs. Reserve at least one pair for Train. For a 20-row fixture, use `--expected-total 20 --dev-size 4 --test-size 3`. Review selection shortfalls before explicitly overriding the expected total. This flag never changes selection.
 
-Use a separate downstream configuration and output directory. Point both `run.input_jsonl` and `prepare.manifest` at the full `outputs/text-corpus-v2/manifest.jsonl`, and `prepare.summary` at the adjacent `summary.json`. For new runs use `outputs/text-corpus/` under the 302k workspace. Keep `prepare.mode: external_manifest` and `expected_corpus: jparacrawl_v3_filtered`. Set `expected_total_pairs`, `expected_train_pairs`, `expected_dev_pairs` and `expected_test_pairs` to 302000, 298000, 2000 and 2000 respectively. The original downstream profile expects zero Test rows. The Test-only file is a convenience subset and does not match the combined summary hash.
+1. Use `ja_norm` and `en_norm` when `training_text` is `normalized`, or `ja_raw` and `en_raw` when it is `raw`.
+2. Allocate Dev by largest remainder on observed Japanese length-bin counts. Allocate Test the same way on the remaining counts. Ties favor lower bin IDs.
+3. Within each bin, rank pairs by the SHA-256 of a compact JSON array containing the seed, bin and original pair ID. Assign the lowest ranks to Dev, then Test, and the rest to Train. Keep source order in the JSONL.
+4. Check ID uniqueness, nonempty text and cross-split overlap of each normalized language, including for raw exports. An identical completed export can be reused. Incomplete or different exports stop the command. Use a new workspace when changing a published split.
+
+### Downstream inputs
+
+Use `outputs/text-corpus/manifest.jsonl` with the adjacent `summary.json`. Verify `complete`, `output_sha256`, corpus name and split counts before consuming the records. Zero-sized splits have zero counts and no JSONL records. Matching counts alone do not establish that two builds have the same examples or assignments.
+
+For `ja-en-direct-s2st-corpus`, use `prepare.mode: external_manifest` and `expected_corpus: jparacrawl_v3_filtered`. Point `run.input_jsonl` and `prepare.manifest` at the same manifest and `prepare.summary` at its summary. Set the four `prepare.expected_*_pairs` values from the verified total, Train, Dev and Test counts. Use a separate downstream output directory for each input.
