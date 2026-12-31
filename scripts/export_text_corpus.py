@@ -215,7 +215,21 @@ def split_pairs(db, counts, dev_size, test_size):
     return {"all": counts, "train": remaining, **result}
 
 
-def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size=2000):
+def export(config_path, expected_total=None, dev_size=None, seed=None, test_size=None):
+    config_path = Path(config_path).expanduser().resolve()
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    settings = config.get("text_export", {})
+    if not isinstance(settings, dict) or settings.keys() - {"dev_size", "test_size", "seed"}:
+        raise ValueError("text_export accepts only dev_size, test_size and seed")
+    # Explicit flags take precedence. Older YAML files have no text_export section.
+    if expected_total is None:
+        expected_total = config.get("target_size", 302000)
+    if dev_size is None:
+        dev_size = settings.get("dev_size", 2000)
+    if test_size is None:
+        test_size = settings.get("test_size", 2000)
+    if seed is None:
+        seed = settings.get("seed", 42)
     for name, value in (
         ("expected_total", expected_total),
         ("dev_size", dev_size),
@@ -224,12 +238,8 @@ def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
-    if not dev_size or not test_size or dev_size + test_size >= expected_total:
-        raise ValueError("Require nonempty train, dev and test splits")
-    if expected_total == 300000:
-        raise ValueError("Frozen 300k corpus. Use migrate_add_test.ipynb")
-    config_path = Path(config_path).expanduser().resolve()
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if dev_size + test_size >= expected_total:
+        raise ValueError("dev_size + test_size must leave at least one training pair")
     root = Path(config["paths"]["work_dir"]).expanduser().resolve()
     source = root / "outputs/selected/selected.parquet"
     out = root / "outputs/text-corpus"
@@ -243,7 +253,8 @@ def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size
     before = source.stat()
     print(
         f"=== Text corpus export ===\nSource: {source}\nSelected pairs: {rows:,}\n"
-        f"Training text: {config['training_text']} ({fields['ja']}, {fields['en']})\nSeed: {seed}",
+        f"Training text: {config['training_text']} ({fields['ja']}, {fields['en']})\n"
+        f"Train: {rows - dev_size - test_size:,}  Dev: {dev_size:,}  Test: {test_size:,}\nSeed: {seed}",
         flush=True,
     )
     print("Hashing selected Parquet...", flush=True)
@@ -259,11 +270,13 @@ def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size
         prior = read_json(summary_path)
         if (
             prior.get("complete") is True
+            and prior.get("corpus") == CORPUS
             and prior.get("split_method") == SPLIT_METHOD
             and prior.get("source_sha256") == source_sha256
             and prior.get("seed") == seed
             and prior.get("text_fields") == fields
             and prior.get("total_pairs") == rows
+            and prior.get("train_pairs") == rows - dev_size - test_size
             and prior.get("dev_pairs") == dev_size
             and prior.get("test_pairs") == test_size
             and prior.get("output_sha256") == file_hash(output)
@@ -373,10 +386,14 @@ def export(config_path, expected_total=302000, dev_size=2000, seed=42, test_size
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--expected-total", type=int, default=302000)
-    parser.add_argument("--dev-size", type=int, default=2000)
-    parser.add_argument("--test-size", type=int, default=2000)
+    parser.add_argument("--seed", type=int, help="Override text_export.seed (default 42)")
+    parser.add_argument(
+        "--expected-total", type=int, help="Require this row count instead of target_size"
+    )
+    parser.add_argument("--dev-size", type=int, help="Override text_export.dev_size (0 skips Dev)")
+    parser.add_argument(
+        "--test-size", type=int, help="Override text_export.test_size (0 skips Test)"
+    )
     args = parser.parse_args()
     export(
         args.config,

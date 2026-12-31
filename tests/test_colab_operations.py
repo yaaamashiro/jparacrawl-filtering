@@ -428,7 +428,7 @@ def test_notebook_stale_mode_stops_before_launch(layout):
     assert not launched
 
 
-def test_new_production_isolates_frozen_workspace(layout):
+def test_new_production_isolates_existing_workspace_regardless_of_size(layout):
     work = layout["production"]["work_dir"]
     legacy = work.parent / "jparacrawl-filtering"
     legacy.mkdir(parents=True)
@@ -438,5 +438,82 @@ def test_new_production_isolates_frozen_workspace(layout):
     assert work.name == "jparacrawl-filtering-302k"
     assert marker.read_bytes() == b"target_size: 300000"
     c["target_size"] = 300000
-    with pytest.raises(ValueError, match="Frozen"):
+    assert ops.validate_run("production", layout["production"]["config"], c, layout) is c
+    c["paths"]["work_dir"] = str(legacy)
+    with pytest.raises(ValueError, match="work_dir"):
         ops.validate_run("production", layout["production"]["config"], c, layout)
+
+
+@pytest.mark.parametrize("name", ["", "smoke", "../old", "a/b", r"a\b", ".", "A", "run 1"])
+def test_invalid_production_names(tmp_path, name):
+    with pytest.raises(ValueError, match="production name"):
+        ops.path_layout(tmp_path, production_name=name)
+
+
+def test_named_workspace_and_worker_reconnect(tmp_path, layout):
+    production = make_config("production", layout)
+    pilot = ops.path_layout(tmp_path / "repo", tmp_path / "drive", tmp_path / "local", "pilot-01")
+    assert pilot["smoke"] == layout["smoke"]
+    config = pilot["production"]["config"]
+    cmd = [
+        sys.executable,
+        ROOT / "scripts/prepare_colab_config.py",
+        "--mode",
+        "production",
+        "--production-name",
+        "pilot-01",
+        "--drive-root",
+        tmp_path / "drive",
+        "--local-root",
+        tmp_path / "local",
+        "--config",
+        config,
+    ]
+    current = json.loads(subprocess.check_output(cmd))["config"]
+    for key in ("scratch_dir", "work_dir"):
+        assert current["paths"][key] != production["paths"][key]
+    assert current["language_id"]["model_path"] != production["language_id"]["model_path"]
+    current.update(target_size=300000, text_export={"dev_size": 100, "test_size": 0})
+    config.write_text(yaml.safe_dump(current), encoding="utf-8")
+    before = config.read_bytes()
+    assert json.loads(subprocess.check_output(cmd))["config"] == current
+    assert config.read_bytes() == before
+    assert make_config("production", layout) == production
+    with pytest.raises(ValueError, match="config path"):
+        prepare_mode_config(ROOT / "configs/default.yaml", "production", layout, config)
+
+
+def test_production_defaults_inherit_custom_template(tmp_path, layout, config):
+    template = tmp_path / "defaults.yaml"
+    config["bicleaner"].update(candidate_size=654321, batch_size=16, shard_size=5678)
+    template.write_text(yaml.safe_dump(config), encoding="utf-8")
+    result = prepare_mode_config(template, "production", layout)
+    assert result["bicleaner"] == {**config["bicleaner"], "device": "cuda"}
+
+
+def test_notebook_export_uses_active_config_without_split_overrides(layout):
+    nb = nbformat.read(ROOT / "notebooks/jparacrawl_filtering_colab.ipynb", as_version=4)
+    code = [c.source for c in nb.cells if c.cell_type == "code"]
+    assert "PRODUCTION_NAME = '302k'" in code[0]
+    assert "'--production-name', PRODUCTION_NAME" in next(c for c in code if "def run_stage" in c)
+    export = next(c for c in code if "scripts/export_text_corpus.py" in c)
+    calls = []
+    config = layout["production"]["config"]
+    namespace = dict(
+        RUN_MODE="production",
+        CONFIG=config,
+        LAYOUT=layout,
+        PIPELINE_PYTHON="worker",
+        REPO_DIR=ROOT,
+        WORKER_ENV={},
+        read_active_config=lambda: make_config("production", layout),
+        ops=SimpleNamespace(
+            validate_run=ops.validate_run, stream_command=lambda cmd, env: calls.append(cmd)
+        ),
+    )
+    exec(export, namespace)
+    assert calls == [
+        ["worker", str(ROOT / "scripts/export_text_corpus.py"), "--config", str(config)]
+    ]
+    exec(export, {**namespace, "RUN_MODE": "smoke"})
+    assert len(calls) == 1

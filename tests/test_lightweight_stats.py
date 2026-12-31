@@ -211,7 +211,9 @@ def test_generate_reads_only_bounded_projected_accepted_parts(completed, monkeyp
         assert (root / "outputs/stats" / (name + ".png")).read_bytes().startswith(b"\x89PNG")
     assert before == checkpoint_snapshot(root)
     assert all(p.read_bytes() == content for p, content in src_before.items())
-    assert "Statistics complete." in capsys.readouterr().out
+    logs = capsys.readouterr().out
+    assert "Reading 5 ranked candidates..." in logs
+    assert "Statistics complete." in logs
 
 
 def test_manifest_is_last_and_failed_overwrite_is_incomplete(completed, monkeypatch):

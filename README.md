@@ -1,6 +1,6 @@
 # JParaCrawl Filtering
 
-Build a Japanese–English training corpus for Direct Speech-to-Speech Translation research from JParaCrawl v3. The pipeline filters for translation quality and natural, sentence-like text, then selects **302,000 sentence pairs**, primarily with Japanese sentences of 30–99 characters.
+Build a Japanese–English parallel corpus for translation and speech research from JParaCrawl v3. The pipeline filters for translation quality and natural, sentence-like text, then selects **302,000 sentence pairs** by default, primarily with Japanese sentences of 30–99 characters.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yaaamashiro/jparacrawl-filtering/blob/main/notebooks/jparacrawl_filtering_colab.ipynb)
 
@@ -8,11 +8,7 @@ Build a Japanese–English training corpus for Direct Speech-to-Speech Translati
 - **Resume** — Continue from checkpoints stored on Google Drive
 - **Outputs** — Selected Parquet, audit CSVs, statistical reports, and training JSONL
 
-## Already trained on the original 300,000 pairs?
-
-Use the [one-time CPU migration notebook](https://colab.research.google.com/github/Yaaamashiro/jparacrawl-filtering/blob/main/notebooks/migrate_add_test.ipynb) and choose **Runtime → Run all**. Mount the Drive with the original `MyDrive/jparacrawl-filtering/` workspace. Keep the old config, checkpoints and outputs in place.
-
-The migration verifies the teacher input and copies the original JSONL byte for byte before appending 2,000 Test pairs. It creates `outputs/text-corpus-v2/{manifest.jsonl,summary.json,test.jsonl}` and stops if that directory already exists. Review the Dev/Test comparison before using the new release. [Migration checks and downstream handoff](docs/reference.md#one-time-test-migration)
+**Before downloading data** — [NTT's JParaCrawl terms](https://www.kecl.ntt.co.jp/icl/lirg/jparacrawl/) restrict use, including copying and distribution, to noncommercial research and development involving information analysis. The same conditions apply to derived data. Keep your workspace private. See [attribution and sharing guidance](ATTRIBUTION.md).
 
 ## Using Google Colab
 
@@ -30,7 +26,7 @@ The migration verifies the teacher input and copies the original JSONL byte for 
 
 Production scoring targets an NVIDIA L4. The notebook sets up a separate Python 3.11 worker environment. The default run mode is `production`. Smoke mode uses separate input and work directories and selects up to 5,000 pairs from the first 50,000 input lines by default.
 
-Production configuration and outputs are stored in `MyDrive/jparacrawl-filtering-302k/`. After changing run modes, rerun step 4 to select the configuration. Input formats, settings, and resume behavior are covered in the operational reference. [Operational reference](docs/reference.md)
+Step 0 sets `PRODUCTION_NAME`. The default `302k` keeps the existing `MyDrive/jparacrawl-filtering-302k/` path. Choose a new name for a new build and reuse that name on reconnect. Step 4 creates or reads the workspace's `config.yaml`. After changing the name or mode, rerun step 4. [Operational reference](docs/reference.md)
 
 ## Outputs
 
@@ -44,11 +40,25 @@ Production configuration and outputs are stored in `MyDrive/jparacrawl-filtering
 
 ### Training JSONL
 
-Step 11 splits the selected 302,000 pairs into **298,000 train, 2,000 dev and 2,000 test pairs**, using seed `42` by default. Dev and Test are stratified by Japanese length bin. Each pair retains its original `pair_id`. The exporter checks both normalized languages independently for cross-split overlap. The `training_text` setting determines whether raw or normalized text is exported. Identical input, settings, and seed produce identical JSONL.
+With the default settings, step 11 splits the selected 302,000 pairs into **298,000 train, 2,000 dev and 2,000 test pairs**, using seed `42`. Dev and Test are stratified by Japanese length bin. Each pair retains its original `pair_id`. The exporter checks both normalized languages independently for cross-split overlap. The `training_text` setting determines whether raw or normalized text is exported. Identical input, settings, and seed produce identical JSONL.
 
 ```json
 {"pair_id":"p000012345678","split":"train","ja_text":"これは例文です。","en_text":"This is an example.","corpus":"jparacrawl_v3_filtered","length_bin":2,"bicleaner_score":0.998,"source_line":12345678}
 ```
+
+### Custom corpus sizes
+
+For example, to select 50,000 pairs and reserve 500 each for Dev and Test, set the following in a new workspace's YAML before filtering. In Colab, edit the file after step 4 and rerun that step.
+
+```yaml
+target_size: 50000
+text_export:
+  dev_size: 500
+  test_size: 500
+  seed: 42
+```
+
+Train receives the remaining 49,000 pairs. Set either holdout size to `0` to omit that split. The exporter checks the selected count and refuses to replace a different export. [Split rules and downstream inputs](docs/reference.md#export-settings)
 
 ## Local usage
 
@@ -61,7 +71,7 @@ uv sync --locked --extra lid --extra dev
 uv run python scripts/synthetic_demo.py
 ```
 
-For a fresh real-data run, use a separate work directory. Keep the original 300k configuration and workspace reserved for migration. Copy the default configuration and adjust the input, work directory, and model paths for your environment. The following commands assume that your copy is named `config.yaml`. [Default configuration](configs/default.yaml)
+For a fresh real-data run, use a separate work directory. Keep completed builds and their configurations intact. Copy the default configuration and adjust the input, work directory, and model paths for your environment. The following commands assume that your copy is named `config.yaml`. [Default configuration](configs/default.yaml)
 
 ```bash
 uv run python -m jparacrawl_filtering validate-config --config config.yaml
@@ -73,7 +83,7 @@ To generate statistics or JSONL from completed selection results, use the existi
 
 ```bash
 uv run python scripts/generate_lightweight_stats.py --config config.yaml --resume
-uv run python scripts/export_text_corpus.py --config config.yaml --seed 42
+uv run python scripts/export_text_corpus.py --config config.yaml
 ```
 
 See the operational reference for configuration, CLI commands, and checkpoint behavior. [Operational reference](docs/reference.md)
@@ -97,6 +107,6 @@ The filtering approach in this repository was developed with reference to the fo
 
 ## License and data
 
-The software is licensed under the MIT License. [LICENSE](LICENSE)
+The [MIT License](LICENSE) covers the project code. Obtain JParaCrawl and third-party models from their providers under their own terms. The export step creates local research files. It does not grant permission to publish them.
 
-When using JParaCrawl or derived corpora, review the distribution terms and the rights associated with the original web content. Keep source data, derived corpora, audit CSVs, and checkpoints in your own environment. Models are subject to their respective terms. [Official JParaCrawl page](https://www.kecl.ntt.co.jp/icl/lirg/jparacrawl/)
+For reproducibility, share the code, settings, synthetic examples and reviewed aggregate results. Keep raw and selected text, row identifiers, checkpoint data and audit samples out of public artifacts. [Dataset citation, model licenses and release checks](ATTRIBUTION.md)
